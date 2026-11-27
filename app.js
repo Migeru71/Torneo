@@ -273,13 +273,17 @@
     }).join('');
 
     const membersHtml = (eq.integrantes || [])
-      .map(
-        (m, idx) => `
-        <li class="member-item">
+      .map((m, idx) => {
+        const isLeader = m.es_lider !== undefined ? Boolean(m.es_lider) : idx === 0;
+        return `
+        <li class="member-item ${isLeader ? 'member-item-leader' : ''}">
           <span class="member-name">${escapeHtml(m.nickname)}</span>
-          <span class="nick-tag">P${idx + 1}</span>
-        </li>`
-      )
+          <span class="member-tags">
+            ${isLeader ? '<span class="leader-tag" title="Líder de equipo">&#9733; LÍDER</span>' : ''}
+            <span class="nick-tag">P${idx + 1}</span>
+          </span>
+        </li>`;
+      })
       .join('');
 
     let actionsHtml = '';
@@ -389,11 +393,19 @@
              </div>`
           : `<div class="empty-state">${query ? 'No hay participantes solitarios que coincidan con tu búsqueda.' : 'No hay participantes solitarios disponibles.'}</div>`;
 
+      const soloCrearBtn =
+        solitarios.length > 0
+          ? `<button type="button" class="btn btn-outline btn-sm" data-action="abrir-crear-equipo">+ Crear equipo</button>`
+          : '';
+
       blocks.push(`
         <section class="board-section">
           <div class="board-section-head">
-            <h3 class="board-section-title">Participantes Solitarios</h3>
-            <span class="badge badge-cyan">${solitarios.length}</span>
+            <div class="board-section-title-group">
+              <h3 class="board-section-title">Participantes Solitarios</h3>
+              <span class="badge badge-cyan">${solitarios.length}</span>
+            </div>
+            ${soloCrearBtn}
           </div>
           ${solosHtml}
         </section>`);
@@ -594,7 +606,7 @@
     eq.integrantes.forEach((m) => {
       const opt = document.createElement('option');
       opt.value = m.id;
-      opt.textContent = m.nickname;
+      opt.textContent = m.es_lider ? `${m.nickname} ★ Líder` : m.nickname;
       memberSelectEl.appendChild(opt);
     });
   }
@@ -743,6 +755,78 @@
     }
   }
 
+  function openModalCrearEquipo() {
+    setAlert($('crear-eq-error'), null);
+    $('crear-eq-nombre').value = '';
+    $('crear-eq-pin').value = '';
+
+    const select = $('crear-eq-participante');
+    const solitarios = state.tablero.solitarios;
+    select.innerHTML = '<option value="">-- Selecciona tu nickname --</option>';
+    solitarios.forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.nickname;
+      select.appendChild(opt);
+    });
+
+    const sinSolos = solitarios.length === 0;
+    $('crear-eq-no-solitarios').hidden = !sinSolos;
+    $('crear-eq-fields').hidden = sinSolos;
+
+    openModal('modal-crear-equipo');
+  }
+
+  async function handleCrearEquipoSubmit(event) {
+    event.preventDefault();
+    const errEl = $('crear-eq-error');
+    setAlert(errEl, null);
+
+    const participanteId = $('crear-eq-participante').value;
+    const nombreEquipo = $('crear-eq-nombre').value.trim();
+    const pin = sanitizeDigits($('crear-eq-pin').value);
+
+    if (!participanteId) {
+      setAlert(errEl, 'Selecciona tu nickname de la lista de solitarios.', 'error');
+      return;
+    }
+    if (nombreEquipo.length < 2 || nombreEquipo.length > 40) {
+      setAlert(errEl, 'El nombre del equipo debe tener entre 2 y 40 caracteres.', 'error');
+      return;
+    }
+    if (!/^\d{4}$/.test(pin)) {
+      setAlert(errEl, 'Ingresa tu PIN de 4 dígitos.', 'error');
+      return;
+    }
+
+    const submitBtn = $('btn-crear-eq-submit');
+    await setButtonBusy(submitBtn, true, 'Creando...');
+
+    try {
+      const { data, error } = await state.supabase.rpc('crear_equipo_solitario', {
+        p_invite_token: state.inviteToken,
+        p_participante_id: participanteId,
+        p_pin: pin,
+        p_nombre_equipo: nombreEquipo,
+      });
+
+      if (error) throw error;
+      if (!data?.ok) {
+        setAlert(errEl, data?.error || 'No se pudo crear el equipo.', 'error');
+        return;
+      }
+
+      closeModal('modal-crear-equipo');
+      showToast(data.mensaje || 'Equipo creado correctamente.', 'success');
+      await cargarTableroPublico(false);
+    } catch (err) {
+      console.error('Error al crear equipo:', err);
+      setAlert(errEl, err.message || 'Ocurrió un error al crear el equipo.', 'error');
+    } finally {
+      await setButtonBusy(submitBtn, false);
+    }
+  }
+
   // =========================================================================
   // Inicialización y Listeners
   // =========================================================================
@@ -762,7 +846,7 @@
       e.target.value = e.target.value.toUpperCase();
     });
 
-    ['reg-telefono', 'reg-pin', 'sol-ind-pin', 'sol-fus-pin', 'salir-pin'].forEach((id) => {
+    ['reg-telefono', 'reg-pin', 'sol-ind-pin', 'sol-fus-pin', 'salir-pin', 'crear-eq-pin'].forEach((id) => {
       const input = $(id);
       if (input) {
         input.addEventListener('input', (e) => {
@@ -799,6 +883,7 @@
       });
     });
 
+    $('btn-abrir-crear-equipo').addEventListener('click', openModalCrearEquipo);
     $('btn-abrir-salir').addEventListener('click', openModalSalirEquipo);
 
     $('tablero-contenido').addEventListener('click', (e) => {
@@ -811,6 +896,8 @@
         openModalSolicitudIndividual(equipoId);
       } else if (action === 'solicitar-fusion') {
         openModalSolicitudFusion(equipoId);
+      } else if (action === 'abrir-crear-equipo') {
+        openModalCrearEquipo();
       }
     });
 
@@ -830,6 +917,17 @@
         const radioSolitario = document.querySelector('input[name="reg-modo"][value="solitario"]');
         if (radioSolitario) {
           radioSolitario.checked = true;
+          updateModoRegistroUI();
+        }
+        $('reg-nickname').focus();
+      }
+      const goRegCreateBtn = e.target.closest('[data-action="ir-a-registro-crear"]');
+      if (goRegCreateBtn) {
+        closeAllModals();
+        switchTab('registro');
+        const radioCrear = document.querySelector('input[name="reg-modo"][value="crear_equipo"]');
+        if (radioCrear) {
+          radioCrear.checked = true;
           updateModoRegistroUI();
         }
         $('reg-nickname').focus();
@@ -858,6 +956,7 @@
     $('form-solicitud-individual').addEventListener('submit', handleSolicitudIndividualSubmit);
     $('form-solicitud-fusion').addEventListener('submit', handleSolicitudFusionSubmit);
     $('form-salir-equipo').addEventListener('submit', handleSalirEquipoSubmit);
+    $('form-crear-equipo').addEventListener('submit', handleCrearEquipoSubmit);
   }
 
   function resolveInviteToken() {

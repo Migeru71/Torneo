@@ -224,9 +224,14 @@
           <div class="search-wrap">
             <input type="search" id="tablero-busqueda" placeholder="Buscar por equipo o nickname..." aria-label="Buscar en el tablero" />
           </div>
-          <button type="button" id="btn-abrir-salir" class="btn btn-outline btn-sm">
-            Salirme de mi equipo
-          </button>
+          <div class="board-toolbar-actions">
+            <button type="button" id="btn-abrir-crear-equipo" class="btn btn-primary btn-sm">
+              + Crear equipo
+            </button>
+            <button type="button" id="btn-abrir-salir" class="btn btn-outline btn-sm">
+              Salirme de mi equipo
+            </button>
+          </div>
         </div>
 
         <div class="filter-bar" role="group" aria-label="Filtrar vista">
@@ -374,7 +379,7 @@
             </div>
 
             <div class="callout callout-amber">
-              <p>Al confirmar, pasarás a la lista de <strong>Participantes Solitarios</strong> para poder solicitar ingreso a otro equipo. Si eras el último integrante del equipo, el equipo se eliminará automáticamente.</p>
+              <p>Al confirmar, pasarás a la lista de <strong>Participantes Solitarios</strong> para poder solicitar ingreso o fundar otro equipo. Si eres el líder, el liderazgo pasará automáticamente al siguiente integrante más antiguo (o se eliminará el equipo si eras el último).</p>
             </div>
 
             <div id="salir-error" class="alert-box alert-error" role="alert" hidden></div>
@@ -382,6 +387,58 @@
             <div class="modal-footer">
               <button type="button" class="btn btn-outline" data-close-modal="modal-salir-equipo">Cancelar</button>
               <button type="submit" id="btn-salir-submit" class="btn btn-danger">Confirmar salida</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: CREAR EQUIPO DESDE SOLITARIOS -->
+  <div id="modal-crear-equipo" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-crear-eq-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-crear-eq-title">Crear nuevo equipo</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-crear-equipo" aria-label="Cerrar">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="callout callout-cyan">
+          <p>¿Aún no te has inscrito en el torneo?</p>
+          <button type="button" class="btn btn-outline btn-sm" data-action="ir-a-registro-crear">
+            Ir a registrarme y crear equipo
+          </button>
+        </div>
+
+        <div id="crear-eq-no-solitarios" class="callout callout-amber" hidden>
+          <p>No hay participantes solitarios disponibles en este momento. Si aún no estás inscrito usa el botón de arriba; si ya estás en un equipo, primero usa <strong>Salirme de mi equipo</strong>.</p>
+        </div>
+
+        <form id="form-crear-equipo" novalidate>
+          <div id="crear-eq-fields">
+            <div class="form-group">
+              <label for="crear-eq-participante">Tu nickname (lista de solitarios) <span class="req">*</span></label>
+              <select id="crear-eq-participante" required>
+                <option value="">-- Selecciona tu nickname --</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="crear-eq-nombre">Nombre del nuevo equipo <span class="req">*</span></label>
+              <input type="text" id="crear-eq-nombre" maxlength="40" required placeholder="Ej. Nuketown Legends" />
+            </div>
+
+            <div class="form-group">
+              <label for="crear-eq-pin">Tu PIN de 4 dígitos <span class="req">*</span></label>
+              <input type="password" id="crear-eq-pin" inputmode="numeric" maxlength="4" pattern="\d{4}" required placeholder="••••" autocomplete="off" />
+            </div>
+
+            <p class="inline-note">Quedarás automáticamente como <strong>Líder (P1)</strong> de la nueva escuadra.</p>
+
+            <div id="crear-eq-error" class="alert-box alert-error" role="alert" hidden></div>
+
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline" data-close-modal="modal-crear-equipo">Cancelar</button>
+              <button type="submit" id="btn-crear-eq-submit" class="btn btn-primary">Crear equipo</button>
             </div>
           </div>
         </form>

@@ -15,10 +15,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=20261127b" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
-  <script src="./config.js" defer></script>
-  <script src="./app.js" defer></script>
+  <script src="./config.js?v=20261127b" defer></script>
+  <script src="./app.js?v=20261127b" defer></script>
 </head>
 <body>
   <div class="tactical-bg" aria-hidden="true"></div>
@@ -92,6 +92,9 @@
         </button>
         <button type="button" id="tab-btn-tablero" class="nav-tab" role="tab" aria-selected="false" aria-controls="panel-tablero" data-tab="tablero">
           Equipos y Jugadores
+        </button>
+        <button type="button" id="tab-btn-clasificatoria" class="nav-tab" role="tab" aria-selected="false" aria-controls="panel-clasificatoria" data-tab="clasificatoria">
+          Clasificatoria
         </button>
       </div>
     </nav>
@@ -243,6 +246,41 @@
 
         <div id="tablero-contenido" class="board-sections">
           <div class="empty-state">Cargando escuadras y participantes...</div>
+        </div>
+      </section>
+
+      <!-- PANEL 3: CLASIFICATORIA -->
+      <section id="panel-clasificatoria" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-clasificatoria" hidden>
+        <div class="panel-card bracket-panel-card">
+          <div class="board-header-row">
+            <div>
+              <h2 class="panel-title">Clasificatoria del torneo</h2>
+              <p class="panel-desc">La llave se genera y redibuja automáticamente con los equipos disponibles. Cuando se registra al equipo que perdió un cruce, el ganador avanza a la siguiente ronda.</p>
+            </div>
+            <div class="board-toolbar">
+              <div id="bracket-public-badges" class="bracket-badges"></div>
+              <button type="button" id="btn-refrescar-bracket" class="btn btn-secondary btn-sm">
+                Actualizar
+              </button>
+              <button type="button" id="btn-pub-bracket-sortear" class="btn btn-secondary btn-sm" hidden>
+                Sortear cruces
+              </button>
+              <button type="button" id="btn-pub-bracket-reiniciar" class="btn btn-secondary btn-sm" hidden>
+                Reiniciar resultados
+              </button>
+              <button type="button" id="btn-bracket-admin-toggle" class="btn btn-outline btn-sm">
+                Modo Admin
+              </button>
+            </div>
+          </div>
+
+          <p id="bracket-admin-banner" class="form-note bracket-admin-note" hidden>
+            <strong>Modo Admin activo:</strong> pulsa <strong>Perdió</strong> en el equipo derrotado de cualquier cruce activo para avanzar automáticamente al ganador, o pulsa <strong>↺</strong> para deshacer un resultado.
+          </p>
+
+          <div id="bracket-public-container" class="bracket-scroll-wrap">
+            <div class="empty-state">Cargando clasificatoria...</div>
+          </div>
         </div>
       </section>
     </main>
@@ -440,6 +478,34 @@
               <button type="button" class="btn btn-outline" data-close-modal="modal-crear-equipo">Cancelar</button>
               <button type="submit" id="btn-crear-eq-submit" class="btn btn-primary">Crear equipo</button>
             </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 5: ACCESO ADMIN CLASIFICATORIA -->
+  <div id="modal-admin-bracket" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-admin-bracket-title" hidden>
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <h3 id="modal-admin-bracket-title">Acceso Organizador</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-admin-bracket" aria-label="Cerrar">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-subtitle">Inicia sesión como administrador para registrar resultados de la clasificatoria desde cualquier dispositivo.</p>
+        <form id="form-admin-bracket-login" novalidate>
+          <div class="form-group">
+            <label for="admin-bracket-email">Correo de administrador <span class="req">*</span></label>
+            <input type="email" id="admin-bracket-email" required placeholder="admin@torneo.local" autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label for="admin-bracket-password">Contraseña <span class="req">*</span></label>
+            <input type="password" id="admin-bracket-password" required placeholder="••••••••" autocomplete="current-password" />
+          </div>
+          <div id="admin-bracket-error" class="alert-box alert-error" role="alert" hidden></div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline" data-close-modal="modal-admin-bracket">Cancelar</button>
+            <button type="submit" id="btn-submit-admin-bracket" class="btn btn-primary">Entrar</button>
           </div>
         </form>
       </div>

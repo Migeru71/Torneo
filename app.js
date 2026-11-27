@@ -12,6 +12,10 @@
     tablero: {
       equipos: [],
       solitarios: [],
+      clasificatoria: {
+        orden: [],
+        resultados: {},
+      },
       resumen: {
         total_participantes: 0,
         total_equipos: 0,
@@ -21,6 +25,8 @@
         max_por_equipo: MAX_POR_EQUIPO,
       },
     },
+    esAdminBracket: false,
+    bracketPollTimer: null,
     activeTab: 'registro',
     boardFilter: 'todos',
     boardSearch: '',
@@ -195,6 +201,13 @@
       state.tablero = {
         equipos: Array.isArray(data.equipos) ? data.equipos : [],
         solitarios: Array.isArray(data.solitarios) ? data.solitarios : [],
+        clasificatoria: {
+          orden: Array.isArray(data.clasificatoria?.orden) ? data.clasificatoria.orden : [],
+          resultados:
+            data.clasificatoria?.resultados && typeof data.clasificatoria.resultados === 'object'
+              ? data.clasificatoria.resultados
+              : {},
+        },
         resumen: data.resumen || {
           total_participantes: 0,
           total_equipos: 0,
@@ -210,6 +223,7 @@
       renderResumenStats();
       populateRegistroEquipoSelect();
       renderTableroPublico();
+      renderClasificatoriaPublica();
 
       if (showSpinnerToast) {
         showToast('Tablero actualizado.', 'info');
@@ -412,6 +426,485 @@
     }
 
     container.innerHTML = blocks.join('');
+  }
+
+  // =========================================================================
+  // Clasificatoria (Llave de eliminación directa + Modo Admin)
+  // =========================================================================
+
+  function generateSeedOrder(size) {
+    let seeds = [1, 2];
+    while (seeds.length < size) {
+      const next = [];
+      const sum = seeds.length * 2 + 1;
+      for (const s of seeds) {
+        next.push(s, sum - s);
+      }
+      seeds = next;
+    }
+    return seeds;
+  }
+
+  function resolveOrderedTeams(equipos, clasificatoria) {
+    const mapById = new Map((equipos || []).map((eq) => [eq.id, eq]));
+    const ordered = [];
+    const seen = new Set();
+
+    const ordenIds = Array.isArray(clasificatoria?.orden) ? clasificatoria.orden : [];
+    for (const id of ordenIds) {
+      const eq = mapById.get(id);
+      if (eq && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(eq);
+      }
+    }
+
+    const remaining = (equipos || [])
+      .filter((eq) => !seen.has(eq.id))
+      .slice()
+      .sort((a, b) => {
+        const ta = a.creado_en ? String(a.creado_en) : '';
+        const tb = b.creado_en ? String(b.creado_en) : '';
+        if (ta !== tb) return ta.localeCompare(tb);
+        return String(a.nombre || '').localeCompare(String(b.nombre || ''), 'es');
+      });
+
+    for (const eq of remaining) {
+      ordered.push(eq);
+    }
+
+    return ordered.map((eq, idx) => ({
+      id: eq.id,
+      nombre: eq.nombre,
+      total_integrantes: eq.total_integrantes ?? 0,
+      seed: idx + 1,
+    }));
+  }
+
+  function getRoundLabel(roundNum, totalRounds) {
+    const remaining = totalRounds - roundNum;
+    if (remaining === 0) return 'Gran Final';
+    if (remaining === 1) return 'Semifinales';
+    if (remaining === 2) return 'Cuartos de Final';
+    if (remaining === 3) return 'Octavos de Final';
+    return `Ronda ${roundNum}`;
+  }
+
+  function buildBracketModel(equipos, clasificatoria) {
+    const seededTeams = resolveOrderedTeams(equipos, clasificatoria);
+    const totalTeams = seededTeams.length;
+    if (totalTeams < 2) {
+      return { empty: true, totalTeams, totalRounds: 0, rounds: [], champion: null };
+    }
+
+    const totalRounds = Math.ceil(Math.log2(totalTeams));
+    const bracketSize = Math.pow(2, totalRounds);
+    const seedOrder = generateSeedOrder(bracketSize);
+    const resultados =
+      clasificatoria?.resultados && typeof clasificatoria.resultados === 'object'
+        ? clasificatoria.resultados
+        : {};
+
+    const rounds = [];
+    let currentInputs = seedOrder.map((seedNum) => {
+      const team = seedNum <= totalTeams ? seededTeams[seedNum - 1] : null;
+      return team ? { team, fromBye: false } : null;
+    });
+
+    for (let r = 1; r <= totalRounds; r++) {
+      const matchCount = currentInputs.length / 2;
+      const roundMatches = [];
+      const nextInputs = [];
+
+      for (let m = 0; m < matchCount; m++) {
+        const key = `r${r}_m${m}`;
+        const slotTop = currentInputs[m * 2];
+        const slotBot = currentInputs[m * 2 + 1];
+        const teamTop = slotTop?.team || null;
+        const teamBot = slotBot?.team || null;
+
+        if (r === 1 && (teamTop === null || teamBot === null)) {
+          const byeTeam = teamTop || teamBot;
+          nextInputs.push(byeTeam ? { team: byeTeam, fromBye: true } : null);
+          roundMatches.push({
+            key,
+            round: r,
+            index: m,
+            isBye: true,
+            top: slotTop,
+            bot: slotBot,
+            winnerId: byeTeam ? byeTeam.id : null,
+            loserId: null,
+          });
+          continue;
+        }
+
+        const rec = resultados[key];
+        let winnerTeam = null;
+        let winnerId = null;
+        let loserId = null;
+
+        if (rec && teamTop && teamBot) {
+          if (rec.ganador_id === teamTop.id && rec.perdedor_id === teamBot.id) {
+            winnerTeam = teamTop;
+            winnerId = teamTop.id;
+            loserId = teamBot.id;
+          } else if (rec.ganador_id === teamBot.id && rec.perdedor_id === teamTop.id) {
+            winnerTeam = teamBot;
+            winnerId = teamBot.id;
+            loserId = teamTop.id;
+          }
+        }
+
+        roundMatches.push({
+          key,
+          round: r,
+          index: m,
+          isBye: false,
+          top: slotTop,
+          bot: slotBot,
+          winnerId,
+          loserId,
+        });
+
+        nextInputs.push(winnerTeam ? { team: winnerTeam, fromBye: false } : null);
+      }
+
+      rounds.push({
+        round: r,
+        label: getRoundLabel(r, totalRounds),
+        matches: roundMatches,
+      });
+      currentInputs = nextInputs;
+    }
+
+    return {
+      empty: false,
+      totalTeams,
+      bracketSize,
+      totalRounds,
+      rounds,
+      champion: currentInputs[0]?.team || null,
+    };
+  }
+
+  function renderBracketSlotHtml(match, slotObj, isWinner, isLoser, isAdmin) {
+    const team = slotObj?.team || null;
+    if (!team) {
+      return `
+        <div class="bracket-slot is-tbd">
+          <div class="bracket-slot-main">
+            <span class="bracket-team-name">Por definir</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const otherTeam = match.top?.team?.id === team.id ? match.bot?.team : match.top?.team;
+    const cls = ['bracket-slot'];
+    if (isWinner) cls.push('is-winner');
+    if (isLoser) cls.push('is-loser');
+
+    let rightHtml = '';
+    if (isWinner) {
+      rightHtml = '<span class="bracket-tag bracket-tag-win">Avanza</span>';
+    } else if (isLoser) {
+      rightHtml = '<span class="bracket-tag bracket-tag-lose">Eliminado</span>';
+    } else if (isAdmin && otherTeam) {
+      rightHtml = `<button type="button" class="btn-bracket-lose" data-bracket-action="marcar-perdedor" data-match-key="${escapeHtml(match.key)}" data-perdedor-id="${escapeHtml(team.id)}" data-ganador-id="${escapeHtml(otherTeam.id)}" title="Marcar que este equipo perdió y avanzar a su rival">Perdió</button>`;
+    } else if (slotObj.fromBye) {
+      rightHtml = '<span class="bracket-tag bracket-tag-bye">BYE</span>';
+    }
+
+    return `
+      <div class="${cls.join(' ')}" title="${escapeHtml(team.nombre)} (#${team.seed})">
+        <div class="bracket-slot-main">
+          <span class="bracket-seed">#${team.seed}</span>
+          <span class="bracket-team-name">${escapeHtml(team.nombre)}</span>
+        </div>
+        ${rightHtml}
+      </div>
+    `;
+  }
+
+  function renderBracketDiagram(equipos, clasificatoria, isAdmin) {
+    const model = buildBracketModel(equipos, clasificatoria);
+    if (model.empty) {
+      return {
+        model,
+        html: '<div class="empty-state">Se necesitan al menos <strong>2 equipos</strong> registrados para dibujar la clasificatoria. En cuanto se inscriba otro equipo, la llave aparecerá automáticamente aquí.</div>',
+      };
+    }
+
+    const CARD_W = isAdmin ? 252 : 220;
+    const CARD_H = 48;
+    const SLOT_STEP = 64;
+    const COL_GAP = 56;
+    const PAD_X = 20;
+    const TOP_OFFSET = 52;
+    const BOTTOM_PAD = 24;
+
+    const totalCols = model.totalRounds + 1;
+    const stageW = PAD_X * 2 + totalCols * CARD_W + (totalCols - 1) * COL_GAP;
+    const stageH = TOP_OFFSET + model.bracketSize * SLOT_STEP + BOTTOM_PAD;
+
+    const colX = (colIndex) => PAD_X + colIndex * (CARD_W + COL_GAP);
+    const slotCenterY = (roundNum, slotIndex) =>
+      TOP_OFFSET + (slotIndex + 0.5) * Math.pow(2, roundNum - 1) * SLOT_STEP;
+
+    const headersHtml = [];
+    const svgPaths = [];
+    const nodesHtml = [];
+
+    for (let c = 0; c < model.totalRounds; c++) {
+      const roundObj = model.rounds[c];
+      headersHtml.push(
+        `<div class="bracket-col-header" style="left:${colX(c)}px;width:${CARD_W}px;">${escapeHtml(roundObj.label)}</div>`
+      );
+    }
+    headersHtml.push(
+      `<div class="bracket-col-header" style="left:${colX(model.totalRounds)}px;width:${CARD_W}px;">Campeón</div>`
+    );
+
+    for (const roundObj of model.rounds) {
+      const r = roundObj.round;
+      const c = r - 1;
+      const xLeft = colX(c);
+      const xStart = xLeft + CARD_W;
+      const xNext = colX(c + 1);
+      const xJoin = xStart + COL_GAP / 2;
+
+      for (const match of roundObj.matches) {
+        if (match.isBye) continue;
+
+        const yTopCenter = slotCenterY(r, match.index * 2);
+        const yBotCenter = slotCenterY(r, match.index * 2 + 1);
+        const yMidCenter = (yTopCenter + yBotCenter) / 2;
+
+        const topWin = Boolean(match.winnerId && match.top?.team?.id === match.winnerId);
+        const topLose = Boolean(match.loserId && match.top?.team?.id === match.loserId);
+        const botWin = Boolean(match.winnerId && match.bot?.team?.id === match.winnerId);
+        const botLose = Boolean(match.loserId && match.bot?.team?.id === match.loserId);
+
+        nodesHtml.push(
+          `<div style="position:absolute;left:${xLeft}px;top:${yTopCenter - CARD_H / 2}px;width:${CARD_W}px;height:${CARD_H}px;display:flex;">${renderBracketSlotHtml(match, match.top, topWin, topLose, isAdmin).replace('class="bracket-slot', 'style="position:relative;width:100%;height:100%;" class="bracket-slot')}</div>`
+        );
+        nodesHtml.push(
+          `<div style="position:absolute;left:${xLeft}px;top:${yBotCenter - CARD_H / 2}px;width:${CARD_W}px;height:${CARD_H}px;display:flex;">${renderBracketSlotHtml(match, match.bot, botWin, botLose, isAdmin).replace('class="bracket-slot', 'style="position:relative;width:100%;height:100%;" class="bracket-slot')}</div>`
+        );
+
+        svgPaths.push(
+          `<path class="bracket-line${topWin ? ' is-decided' : ''}" d="M ${xStart} ${yTopCenter} H ${xJoin} V ${yMidCenter}" />`
+        );
+        svgPaths.push(
+          `<path class="bracket-line${botWin ? ' is-decided' : ''}" d="M ${xStart} ${yBotCenter} H ${xJoin} V ${yMidCenter}" />`
+        );
+        svgPaths.push(
+          `<path class="bracket-line${match.winnerId ? ' is-decided' : ''}" d="M ${xJoin} ${yMidCenter} H ${xNext}" />`
+        );
+
+        if (isAdmin && match.winnerId) {
+          nodesHtml.push(
+            `<button type="button" class="btn-bracket-undo" style="left:${xJoin - 13}px;top:${yMidCenter - 13}px;" data-bracket-action="deshacer-partido" data-match-key="${escapeHtml(match.key)}" title="Deshacer resultado de este cruce">↺</button>`
+          );
+        }
+      }
+    }
+
+    const champColX = colX(model.totalRounds);
+    const champCenterY = slotCenterY(model.totalRounds + 1, 0);
+    const champTop = champCenterY - CARD_H / 2;
+    const champ = model.champion;
+
+    nodesHtml.push(
+      `<div class="bracket-champion-caption" style="left:${champColX}px;top:${champTop - 22}px;width:${CARD_W}px;">Campeón del Torneo</div>`
+    );
+
+    if (champ) {
+      nodesHtml.push(`
+        <div class="bracket-slot bracket-champion-slot is-winner" style="left:${champColX}px;top:${champTop}px;width:${CARD_W}px;height:${CARD_H}px;">
+          <div class="bracket-slot-main">
+            <span class="bracket-seed">#${champ.seed}</span>
+            <span class="bracket-team-name">${escapeHtml(champ.nombre)}</span>
+          </div>
+          <span class="bracket-tag bracket-tag-win">Campeón</span>
+        </div>
+      `);
+    } else {
+      nodesHtml.push(`
+        <div class="bracket-slot bracket-champion-slot is-tbd" style="left:${champColX}px;top:${champTop}px;width:${CARD_W}px;height:${CARD_H}px;">
+          <div class="bracket-slot-main">
+            <span class="bracket-team-name">En espera de ganador</span>
+          </div>
+        </div>
+      `);
+    }
+
+    return {
+      model,
+      html: `
+        <div class="bracket-stage" style="width:${stageW}px;height:${stageH}px;">
+          <svg class="bracket-svg" width="${stageW}" height="${stageH}" viewBox="0 0 ${stageW} ${stageH}" aria-hidden="true">
+            ${svgPaths.join('')}
+          </svg>
+          ${headersHtml.join('')}
+          ${nodesHtml.join('')}
+        </div>
+      `,
+    };
+  }
+
+  function updateBracketAdminToolbarUI() {
+    const isAdmin = state.esAdminBracket;
+    const btnSortear = $('btn-pub-bracket-sortear');
+    const btnReiniciar = $('btn-pub-bracket-reiniciar');
+    const banner = $('bracket-admin-banner');
+    const btnToggle = $('btn-bracket-admin-toggle');
+
+    if (btnSortear) btnSortear.hidden = !isAdmin;
+    if (btnReiniciar) btnReiniciar.hidden = !isAdmin;
+    if (banner) banner.hidden = !isAdmin;
+    if (btnToggle) {
+      btnToggle.textContent = isAdmin ? 'Salir Modo Admin' : 'Modo Admin';
+    }
+  }
+
+  function renderClasificatoriaPublica() {
+    const container = $('bracket-public-container');
+    const badgesEl = $('bracket-public-badges');
+    if (!container) return;
+
+    updateBracketAdminToolbarUI();
+
+    const equipos = state.tablero.equipos || [];
+    const clasif = state.tablero.clasificatoria || { orden: [], resultados: {} };
+    const { model, html } = renderBracketDiagram(equipos, clasif, state.esAdminBracket);
+
+    if (badgesEl) {
+      if (model.empty) {
+        badgesEl.innerHTML = `<span class="badge badge-muted">${model.totalTeams} equipo${model.totalTeams === 1 ? '' : 's'}</span>`;
+      } else {
+        const championChip = model.champion
+          ? `<span class="badge badge-green">Campeón: ${escapeHtml(model.champion.nombre)}</span>`
+          : '';
+        badgesEl.innerHTML = `
+          <span class="badge badge-amber">${model.totalTeams} equipos</span>
+          <span class="badge badge-cyan">${model.totalRounds} ronda${model.totalRounds === 1 ? '' : 's'}</span>
+          ${championChip}
+        `;
+      }
+    }
+
+    container.innerHTML = html;
+  }
+
+  async function verificarSesionAdminBracket() {
+    try {
+      const { data: sessData } = await state.supabase.auth.getSession();
+      if (!sessData?.session) {
+        state.esAdminBracket = false;
+        renderClasificatoriaPublica();
+        return;
+      }
+      const { error } = await state.supabase.rpc('admin_obtener_datos');
+      state.esAdminBracket = !error;
+    } catch (_) {
+      state.esAdminBracket = false;
+    }
+    renderClasificatoriaPublica();
+  }
+
+  async function handleAdminBracketLogin(e) {
+    e.preventDefault();
+    const errEl = $('admin-bracket-error');
+    const btn = $('btn-submit-admin-bracket');
+    setAlert(errEl, '');
+
+    const email = ($('admin-bracket-email')?.value || '').trim();
+    const password = $('admin-bracket-password')?.value || '';
+    if (!email || !password) {
+      setAlert(errEl, 'Ingresa correo y contraseña de administrador.', 'error');
+      return;
+    }
+
+    await setButtonBusy(btn, true, 'Verificando...');
+    try {
+      const { error } = await state.supabase.auth.signInWithPassword({ email, password });
+      if (error) {
+        setAlert(errEl, 'Credenciales inválidas.', 'error');
+        return;
+      }
+
+      const { error: adminErr } = await state.supabase.rpc('admin_obtener_datos');
+      if (adminErr) {
+        await state.supabase.auth.signOut();
+        setAlert(errEl, 'Tu cuenta no tiene permisos de administrador.', 'error');
+        return;
+      }
+
+      state.esAdminBracket = true;
+      $('form-admin-bracket-login')?.reset();
+      closeModal('modal-admin-bracket');
+      showToast('Modo Admin activado en la clasificatoria.', 'success');
+      renderClasificatoriaPublica();
+    } catch (err) {
+      setAlert(errEl, err.message || 'No se pudo iniciar sesión.', 'error');
+    } finally {
+      await setButtonBusy(btn, false);
+    }
+  }
+
+  async function handlePublicMarcarPerdedor(matchKey, perdedorId, ganadorId, btn) {
+    await setButtonBusy(btn, true, '...');
+    try {
+      const { error } = await state.supabase.rpc('admin_marcar_perdedor_bracket', {
+        p_match_key: matchKey,
+        p_perdedor_id: perdedorId,
+        p_ganador_id: ganadorId,
+      });
+      if (error) throw error;
+      showToast('Resultado registrado: el ganador avanzó a la siguiente ronda.', 'success');
+      await cargarTableroPublico(false);
+    } catch (err) {
+      showToast(err.message || 'No se pudo registrar el resultado.', 'error');
+      renderClasificatoriaPublica();
+    }
+  }
+
+  async function handlePublicDeshacerPartido(matchKey, btn) {
+    await setButtonBusy(btn, true, '...');
+    try {
+      const { error } = await state.supabase.rpc('admin_deshacer_partido_bracket', {
+        p_match_key: matchKey,
+      });
+      if (error) throw error;
+      showToast('Resultado del cruce deshecho.', 'info');
+      await cargarTableroPublico(false);
+    } catch (err) {
+      showToast(err.message || 'No se pudo deshacer el cruce.', 'error');
+      renderClasificatoriaPublica();
+    }
+  }
+
+  async function handlePublicReiniciarBracket(sortear, btn) {
+    await setButtonBusy(btn, true, sortear ? 'Sorteando...' : 'Reiniciando...');
+    try {
+      const { error } = await state.supabase.rpc('admin_reiniciar_bracket', {
+        p_sortear: sortear,
+      });
+      if (error) throw error;
+      showToast(
+        sortear
+          ? 'Llave sorteada nuevamente con los equipos actuales.'
+          : 'Resultados de la clasificatoria reiniciados.',
+        'success'
+      );
+      await cargarTableroPublico(false);
+    } catch (err) {
+      showToast(err.message || 'No se pudo actualizar la clasificatoria.', 'error');
+    } finally {
+      await setButtonBusy(btn, false);
+    }
   }
 
   // =========================================================================
@@ -842,6 +1335,49 @@
       await cargarTableroPublico(true);
     });
 
+    $('btn-refrescar-bracket')?.addEventListener('click', async () => {
+      await cargarTableroPublico(true);
+    });
+
+    $('btn-bracket-admin-toggle')?.addEventListener('click', async () => {
+      if (state.esAdminBracket) {
+        await state.supabase.auth.signOut();
+        state.esAdminBracket = false;
+        renderClasificatoriaPublica();
+        showToast('Modo Admin cerrado.', 'info');
+      } else {
+        setAlert($('admin-bracket-error'), '');
+        $('modal-admin-bracket').hidden = false;
+        $('admin-bracket-email')?.focus();
+      }
+    });
+
+    $('btn-pub-bracket-sortear')?.addEventListener('click', (e) => {
+      handlePublicReiniciarBracket(true, e.currentTarget);
+    });
+
+    $('btn-pub-bracket-reiniciar')?.addEventListener('click', (e) => {
+      handlePublicReiniciarBracket(false, e.currentTarget);
+    });
+
+    $('bracket-public-container')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-bracket-action]');
+      if (!btn || !state.esAdminBracket) return;
+      const action = btn.dataset.bracketAction;
+      if (action === 'marcar-perdedor') {
+        handlePublicMarcarPerdedor(
+          btn.dataset.matchKey,
+          btn.dataset.perdedorId,
+          btn.dataset.ganadorId,
+          btn
+        );
+      } else if (action === 'deshacer-partido') {
+        handlePublicDeshacerPartido(btn.dataset.matchKey, btn);
+      }
+    });
+
+    $('form-admin-bracket-login')?.addEventListener('submit', handleAdminBracketLogin);
+
     $('reg-grado').addEventListener('input', (e) => {
       e.target.value = e.target.value.toUpperCase();
     });
@@ -1000,6 +1536,15 @@
     }
 
     await cargarTableroPublico(false);
+    await verificarSesionAdminBracket();
+
+    if (!state.bracketPollTimer) {
+      state.bracketPollTimer = window.setInterval(() => {
+        if (!document.hidden && state.activeTab === 'clasificatoria') {
+          cargarTableroPublico(false);
+        }
+      }, 20000);
+    }
   }
 
   document.addEventListener('DOMContentLoaded', init);

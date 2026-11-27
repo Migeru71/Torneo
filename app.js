@@ -14,6 +14,7 @@
       solitarios: [],
       clasificatoria: {
         orden: [],
+        slots: [],
         resultados: {},
       },
       resumen: {
@@ -203,6 +204,7 @@
         solitarios: Array.isArray(data.solitarios) ? data.solitarios : [],
         clasificatoria: {
           orden: Array.isArray(data.clasificatoria?.orden) ? data.clasificatoria.orden : [],
+          slots: Array.isArray(data.clasificatoria?.slots) ? data.clasificatoria.slots : [],
           resultados:
             data.clasificatoria?.resultados && typeof data.clasificatoria.resultados === 'object'
               ? data.clasificatoria.resultados
@@ -486,7 +488,7 @@
     if (remaining === 0) return 'Gran Final';
     if (remaining === 1) return 'Semifinales';
     if (remaining === 2) return 'Cuartos de Final';
-    if (remaining === 3) return 'Octavos de Final';
+    if (remaining === 3) return 'Preliminar';
     return `Ronda ${roundNum}`;
   }
 
@@ -497,19 +499,35 @@
       return { empty: true, totalTeams, totalRounds: 0, rounds: [], champion: null };
     }
 
-    const totalRounds = Math.ceil(Math.log2(totalTeams));
-    const bracketSize = Math.pow(2, totalRounds);
-    const seedOrder = generateSeedOrder(bracketSize);
+    const teamById = new Map(seededTeams.map((t) => [t.id, t]));
+    const rawSlots = Array.isArray(clasificatoria?.slots) ? clasificatoria.slots : [];
+    const nonNullIds = rawSlots.filter((id) => Boolean(id));
+    const hasCustomSlots =
+      rawSlots.length >= 2 &&
+      (rawSlots.length & (rawSlots.length - 1)) === 0 &&
+      nonNullIds.length === totalTeams &&
+      new Set(nonNullIds).size === totalTeams &&
+      nonNullIds.every((id) => teamById.has(id));
+
+    const totalRounds = hasCustomSlots
+      ? Math.round(Math.log2(rawSlots.length))
+      : Math.ceil(Math.log2(totalTeams));
+    const bracketSize = hasCustomSlots ? rawSlots.length : Math.pow(2, totalRounds);
     const resultados =
       clasificatoria?.resultados && typeof clasificatoria.resultados === 'object'
         ? clasificatoria.resultados
         : {};
 
     const rounds = [];
-    let currentInputs = seedOrder.map((seedNum) => {
-      const team = seedNum <= totalTeams ? seededTeams[seedNum - 1] : null;
-      return team ? { team, fromBye: false } : null;
-    });
+    let currentInputs = hasCustomSlots
+      ? rawSlots.map((id) => {
+          const team = id ? teamById.get(id) : null;
+          return team ? { team, isEmpty: false, fromBye: false } : { team: null, isEmpty: true, fromBye: false };
+        })
+      : generateSeedOrder(bracketSize).map((seedNum) => {
+          const team = seedNum <= totalTeams ? seededTeams[seedNum - 1] : null;
+          return team ? { team, isEmpty: false, fromBye: false } : { team: null, isEmpty: true, fromBye: false };
+        });
 
     for (let r = 1; r <= totalRounds; r++) {
       const matchCount = currentInputs.length / 2;
@@ -518,14 +536,28 @@
 
       for (let m = 0; m < matchCount; m++) {
         const key = `r${r}_m${m}`;
-        const slotTop = currentInputs[m * 2];
-        const slotBot = currentInputs[m * 2 + 1];
-        const teamTop = slotTop?.team || null;
-        const teamBot = slotBot?.team || null;
+        const slotTop = currentInputs[m * 2] || { team: null, isEmpty: false, fromBye: false };
+        const slotBot = currentInputs[m * 2 + 1] || { team: null, isEmpty: false, fromBye: false };
 
-        if (r === 1 && (teamTop === null || teamBot === null)) {
-          const byeTeam = teamTop || teamBot;
-          nextInputs.push(byeTeam ? { team: byeTeam, fromBye: true } : null);
+        if (slotTop.isEmpty && slotBot.isEmpty) {
+          nextInputs.push({ team: null, isEmpty: true, fromBye: false });
+          roundMatches.push({
+            key,
+            round: r,
+            index: m,
+            isBye: true,
+            top: null,
+            bot: null,
+            winnerId: null,
+            loserId: null,
+          });
+          continue;
+        }
+
+        if (slotTop.isEmpty || slotBot.isEmpty) {
+          const active = slotTop.isEmpty ? slotBot : slotTop;
+          const activeTeam = active?.team || null;
+          nextInputs.push({ team: activeTeam, isEmpty: false, fromBye: true });
           roundMatches.push({
             key,
             round: r,
@@ -533,12 +565,14 @@
             isBye: true,
             top: slotTop,
             bot: slotBot,
-            winnerId: byeTeam ? byeTeam.id : null,
+            winnerId: activeTeam ? activeTeam.id : null,
             loserId: null,
           });
           continue;
         }
 
+        const teamTop = slotTop?.team || null;
+        const teamBot = slotBot?.team || null;
         const rec = resultados[key];
         let winnerTeam = null;
         let winnerId = null;
@@ -567,7 +601,7 @@
           loserId,
         });
 
-        nextInputs.push(winnerTeam ? { team: winnerTeam, fromBye: false } : null);
+        nextInputs.push({ team: winnerTeam || null, isEmpty: false, fromBye: false });
       }
 
       rounds.push({
@@ -637,8 +671,8 @@
     }
 
     const CARD_W = isAdmin ? 252 : 220;
-    const CARD_H = 48;
-    const SLOT_STEP = 64;
+    const CARD_H = model.bracketSize >= 16 ? 44 : 48;
+    const SLOT_STEP = model.bracketSize >= 16 ? 52 : 64;
     const COL_GAP = 56;
     const PAD_X = 20;
     const TOP_OFFSET = 52;
